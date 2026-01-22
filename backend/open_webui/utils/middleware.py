@@ -2888,6 +2888,13 @@ async def process_chat_response(
                                     request.app.state.config.CODE_INTERPRETER_ENGINE
                                     == "jupyter"
                                 ):
+                                    # Get JWT token from request for file API access
+                                    jwt_token = ""
+                                    if hasattr(request.state, "token") and request.state.token:
+                                        jwt_token = request.state.token.credentials
+                                    elif request.cookies.get("token"):
+                                        jwt_token = request.cookies.get("token")
+
                                     output = await execute_code_jupyter(
                                         request.app.state.config.CODE_INTERPRETER_JUPYTER_URL,
                                         code,
@@ -2904,6 +2911,8 @@ async def process_chat_response(
                                             else None
                                         ),
                                         request.app.state.config.CODE_INTERPRETER_JUPYTER_TIMEOUT,
+                                        jwt_token,
+                                        request.app.state.config.WEBUI_URL,
                                     )
                                 else:
                                     output = {

@@ -24,6 +24,87 @@ class ResultModel(BaseModel):
     result: Optional[str] = ""
 
 
+def get_file_helpers_code(jwt_token: str, webui_url: str) -> str:
+    """
+    Returns Python code that defines helper functions for file operations
+    with the Open WebUI API. This code will be prepended to user code.
+    """
+    return f'''
+# Open WebUI File API Helper Functions
+import requests as _owui_requests
+from typing import Optional as _Optional
+
+_OWUI_JWT_TOKEN = """{jwt_token}"""
+_OWUI_BASE_URL = """{webui_url.rstrip('/')}"""
+
+def owui_download_file(file_id: str, save_path: _Optional[str] = None) -> bytes:
+    """
+    Download a file from Open WebUI.
+
+    Args:
+        file_id: The ID of the file to download
+        save_path: Optional path to save the file to. If provided, saves the file and returns the content.
+
+    Returns:
+        The file content as bytes
+
+    Example:
+        # Download and get content
+        content = owui_download_file("abc123")
+
+        # Download and save to disk
+        content = owui_download_file("abc123", "downloaded_file.txt")
+    """
+    url = f"{{_OWUI_BASE_URL}}/api/v1/files/{{file_id}}/content"
+    headers = {{"Authorization": f"Bearer {{_OWUI_JWT_TOKEN}}"}}
+    response = _owui_requests.get(url, headers=headers)
+    response.raise_for_status()
+    content = response.content
+    if save_path:
+        with open(save_path, 'wb') as f:
+            f.write(content)
+    return content
+
+
+def owui_upload_file(file_path: str, filename: _Optional[str] = None) -> str:
+    """
+    Upload a file to Open WebUI.
+
+    Args:
+        file_path: Path to the local file to upload
+        filename: Optional custom filename. If not provided, uses the original filename.
+
+    Returns:
+        The URL to access the uploaded file (format: {{base_url}}/api/v1/files/{{id}}/content)
+
+    Example:
+        # Upload a file
+        url = owui_upload_file("output.csv")
+        print(f"File available at: {{url}}")
+
+        # Upload with custom filename
+        url = owui_upload_file("data.csv", "report_2024.csv")
+    """
+    import os
+    if filename is None:
+        filename = os.path.basename(file_path)
+
+    url = f"{{_OWUI_BASE_URL}}/api/v1/files"
+    headers = {{"Authorization": f"Bearer {{_OWUI_JWT_TOKEN}}"}}
+
+    with open(file_path, 'rb') as f:
+        files = {{"file": (filename, f)}}
+        response = _owui_requests.post(url, headers=headers, files=files)
+
+    response.raise_for_status()
+    result = response.json()
+    file_id = result.get("id")
+    return f"{{_OWUI_BASE_URL}}/api/v1/files/{{file_id}}/content"
+
+# End of Open WebUI File API Helper Functions
+'''
+
+
 class JupyterCodeExecuter:
     """
     Execute code in jupyter notebook
@@ -36,6 +117,8 @@ class JupyterCodeExecuter:
         token: str = "",
         password: str = "",
         timeout: int = 60,
+        jwt_token: str = "",
+        webui_url: str = "",
     ):
         """
         :param base_url: Jupyter server URL (e.g., "http://localhost:8888")
@@ -43,18 +126,27 @@ class JupyterCodeExecuter:
         :param token: Jupyter authentication token (optional)
         :param password: Jupyter password (optional)
         :param timeout: WebSocket timeout in seconds (default: 60s)
+        :param jwt_token: Open WebUI JWT token for file API access (optional)
+        :param webui_url: Open WebUI base URL for file API access (optional)
         """
         self.base_url = base_url
-        self.code = code
         self.token = token
         self.password = password
         self.timeout = timeout
+        self.jwt_token = jwt_token
+        self.webui_url = webui_url
         self.kernel_id = ""
         if self.base_url[-1] != "/":
             self.base_url += "/"
         self.session = aiohttp.ClientSession(trust_env=True, base_url=self.base_url)
         self.params = {}
         self.result = ResultModel()
+
+        # Prepend file helper functions if JWT token and webui_url are provided
+        if jwt_token and webui_url:
+            self.code = get_file_helpers_code(jwt_token, webui_url) + "\n" + code
+        else:
+            self.code = code
 
     async def __aenter__(self):
         return self
@@ -201,10 +293,16 @@ class JupyterCodeExecuter:
 
 
 async def execute_code_jupyter(
-    base_url: str, code: str, token: str = "", password: str = "", timeout: int = 60
+    base_url: str,
+    code: str,
+    token: str = "",
+    password: str = "",
+    timeout: int = 60,
+    jwt_token: str = "",
+    webui_url: str = "",
 ) -> dict:
     async with JupyterCodeExecuter(
-        base_url, code, token, password, timeout
+        base_url, code, token, password, timeout, jwt_token, webui_url
     ) as executor:
         result = await executor.run()
         return result.model_dump()

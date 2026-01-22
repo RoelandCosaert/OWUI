@@ -48,6 +48,14 @@ async def execute_code(
     request: Request, form_data: CodeForm, user=Depends(get_verified_user)
 ):
     if request.app.state.config.CODE_EXECUTION_ENGINE == "jupyter":
+        # Get JWT token from request for file API access
+        jwt_token = ""
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            jwt_token = auth_header[len("Bearer "):]
+        elif request.cookies.get("token"):
+            jwt_token = request.cookies.get("token")
+
         output = await execute_code_jupyter(
             request.app.state.config.CODE_EXECUTION_JUPYTER_URL,
             form_data.code,
@@ -62,6 +70,8 @@ async def execute_code(
                 else None
             ),
             request.app.state.config.CODE_EXECUTION_JUPYTER_TIMEOUT,
+            jwt_token,
+            request.app.state.config.WEBUI_URL,
         )
 
         return output
