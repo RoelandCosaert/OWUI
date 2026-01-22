@@ -24,6 +24,106 @@ class ResultModel(BaseModel):
     result: Optional[str] = ""
 
 
+# JWT and WEBUI_URL configuration for Jupyter container
+# The JWT is written to this file path on the Jupyter container for scripts to access
+JUPYTER_AUTH_FILE_PATH = "/tmp/.owui_auth.json"
+
+# Setup code that is prepended to user code when authentication is enabled
+# This code:
+# 1. Writes the JWT and WEBUI_URL to a JSON file at JUPYTER_AUTH_FILE_PATH
+# 2. Sets environment variables OWUI_JWT and OWUI_URL
+# 3. Provides a helper function get_owui_auth() to retrieve the credentials
+JUPYTER_AUTH_SETUP_CODE = '''
+import os as _os
+import json as _json
+
+# OWUI Authentication Setup
+# JWT and URL are available via:
+# 1. Environment variables: OWUI_JWT, OWUI_URL
+# 2. JSON file at: {auth_file_path}
+# 3. Helper function: get_owui_auth()
+
+_owui_jwt = """{jwt}"""
+_owui_url = """{webui_url}"""
+
+_os.environ["OWUI_JWT"] = _owui_jwt
+_os.environ["OWUI_URL"] = _owui_url
+
+# Write credentials to file for other processes/scripts
+with open("{auth_file_path}", "w") as _f:
+    _json.dump({{"jwt": _owui_jwt, "url": _owui_url}}, _f)
+
+def get_owui_auth():
+    """
+    Returns a dict with 'jwt' and 'url' for authenticating with Open WebUI API.
+
+    Usage:
+        auth = get_owui_auth()
+        headers = {{"Authorization": f"Bearer {{auth['jwt']}}"}}
+        response = requests.post(f"{{auth['url']}}/api/v1/files/", headers=headers, files=files)
+    """
+    return {{"jwt": _owui_jwt, "url": _owui_url}}
+
+def upload_file_to_owui(file_path, filename=None):
+    """
+    Upload a file to Open WebUI and return the URL to access it.
+
+    Args:
+        file_path: Path to the file to upload
+        filename: Optional filename override (defaults to basename of file_path)
+
+    Returns:
+        str: URL to access the uploaded file, or None if upload failed
+
+    Usage:
+        url = upload_file_to_owui("/tmp/output.csv", "results.csv")
+        print(f"Download your file: {{url}}")
+    """
+    import requests
+    from pathlib import Path
+
+    auth = get_owui_auth()
+    if not auth["jwt"] or not auth["url"]:
+        print("Error: OWUI authentication not configured")
+        return None
+
+    file_path = Path(file_path)
+    if not file_path.exists():
+        print(f"Error: File not found: {{file_path}}")
+        return None
+
+    if filename is None:
+        filename = file_path.name
+
+    headers = {{"Authorization": f"Bearer {{auth['jwt']}}"}}
+
+    try:
+        with open(file_path, "rb") as f:
+            files = {{"file": (filename, f)}}
+            response = requests.post(
+                f"{{auth['url']}}/api/v1/files/",
+                headers=headers,
+                files=files,
+                params={{"process": "false"}}
+            )
+
+        if response.status_code == 200:
+            data = response.json()
+            file_id = data.get("id")
+            if file_id:
+                return f"{{auth['url']}}/api/v1/files/{{file_id}}/content"
+        else:
+            print(f"Error uploading file: {{response.status_code}} - {{response.text}}")
+    except Exception as e:
+        print(f"Error uploading file: {{e}}")
+
+    return None
+
+# Clean up namespace
+del _owui_jwt, _owui_url, _os, _json
+'''
+
+
 class JupyterCodeExecuter:
     """
     Execute code in jupyter notebook
@@ -36,6 +136,8 @@ class JupyterCodeExecuter:
         token: str = "",
         password: str = "",
         timeout: int = 60,
+        user_token: str = "",
+        webui_url: str = "",
     ):
         """
         :param base_url: Jupyter server URL (e.g., "http://localhost:8888")
@@ -43,12 +145,16 @@ class JupyterCodeExecuter:
         :param token: Jupyter authentication token (optional)
         :param password: Jupyter password (optional)
         :param timeout: WebSocket timeout in seconds (default: 60s)
+        :param user_token: Open WebUI JWT for the current user (optional)
+        :param webui_url: Open WebUI base URL for API calls (optional)
         """
         self.base_url = base_url
         self.code = code
         self.token = token
         self.password = password
         self.timeout = timeout
+        self.user_token = user_token
+        self.webui_url = webui_url
         self.kernel_id = ""
         if self.base_url[-1] != "/":
             self.base_url += "/"
@@ -74,6 +180,16 @@ class JupyterCodeExecuter:
         try:
             await self.sign_in()
             await self.init_kernel()
+
+            # Prepend OWUI auth setup code if user_token and webui_url are provided
+            if self.user_token and self.webui_url:
+                auth_setup = JUPYTER_AUTH_SETUP_CODE.format(
+                    jwt=self.user_token,
+                    webui_url=self.webui_url,
+                    auth_file_path=JUPYTER_AUTH_FILE_PATH,
+                )
+                self.code = auth_setup + "\n" + self.code
+
             await self.execute_code()
         except Exception as err:
             logger.exception("execute code failed, %s", err)
@@ -201,10 +317,36 @@ class JupyterCodeExecuter:
 
 
 async def execute_code_jupyter(
-    base_url: str, code: str, token: str = "", password: str = "", timeout: int = 60
+    base_url: str,
+    code: str,
+    token: str = "",
+    password: str = "",
+    timeout: int = 60,
+    user_token: str = "",
+    webui_url: str = "",
 ) -> dict:
+    """
+    Execute Python code in a Jupyter notebook kernel.
+
+    Args:
+        base_url: Jupyter server URL (e.g., "http://localhost:8888")
+        code: Python code to execute
+        token: Jupyter authentication token (optional)
+        password: Jupyter password (optional)
+        timeout: WebSocket timeout in seconds (default: 60s)
+        user_token: Open WebUI JWT for the current user (optional).
+                   When provided along with webui_url, the JWT is made available
+                   to the executed code via:
+                   - Environment variables: OWUI_JWT, OWUI_URL
+                   - JSON file at: /tmp/.owui_auth.json
+                   - Helper functions: get_owui_auth(), upload_file_to_owui()
+        webui_url: Open WebUI base URL for API calls (optional)
+
+    Returns:
+        dict with 'stdout', 'stderr', and 'result' keys
+    """
     async with JupyterCodeExecuter(
-        base_url, code, token, password, timeout
+        base_url, code, token, password, timeout, user_token, webui_url
     ) as executor:
         result = await executor.run()
         return result.model_dump()

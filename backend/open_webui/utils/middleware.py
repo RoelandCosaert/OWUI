@@ -98,6 +98,7 @@ from open_webui.utils.filter import (
     process_filter_functions,
 )
 from open_webui.utils.code_interpreter import execute_code_jupyter
+from open_webui.utils.auth import create_token
 from open_webui.utils.payload import apply_system_prompt_to_body
 from open_webui.utils.mcp.client import MCPClient
 
@@ -2888,6 +2889,16 @@ async def process_chat_response(
                                     request.app.state.config.CODE_INTERPRETER_ENGINE
                                     == "jupyter"
                                 ):
+                                    # Create a short-lived token for the user to authenticate with OWUI API
+                                    from datetime import timedelta
+                                    user_token = create_token(
+                                        data={"id": user.id},
+                                        expires_delta=timedelta(minutes=30),
+                                    )
+
+                                    # Get the WEBUI_URL for the code to make API calls
+                                    webui_url = request.app.state.config.WEBUI_URL or ""
+
                                     output = await execute_code_jupyter(
                                         request.app.state.config.CODE_INTERPRETER_JUPYTER_URL,
                                         code,
@@ -2904,6 +2915,8 @@ async def process_chat_response(
                                             else None
                                         ),
                                         request.app.state.config.CODE_INTERPRETER_JUPYTER_TIMEOUT,
+                                        user_token=user_token,
+                                        webui_url=webui_url,
                                     )
                                 else:
                                     output = {
