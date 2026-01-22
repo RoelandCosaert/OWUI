@@ -25,33 +25,22 @@ class ResultModel(BaseModel):
 
 
 # JWT and WEBUI_URL configuration for Jupyter container
-# The JWT is written to this file path on the Jupyter container for scripts to access
-JUPYTER_AUTH_FILE_PATH = "/tmp/.owui_auth.json"
+# Credentials are stored in environment variables (per-kernel, safe for multi-user)
 
 # Setup code that is prepended to user code when authentication is enabled
 # This code:
-# 1. Writes the JWT and WEBUI_URL to a JSON file at JUPYTER_AUTH_FILE_PATH
-# 2. Sets environment variables OWUI_JWT and OWUI_URL
-# 3. Provides a helper function get_owui_auth() to retrieve the credentials
+# 1. Sets environment variables OWUI_JWT and OWUI_URL (per-kernel, no multi-user conflicts)
+# 2. Provides helper functions that read from env vars
 JUPYTER_AUTH_SETUP_CODE = '''
 import os as _os
-import json as _json
 
 # OWUI Authentication Setup
 # JWT and URL are available via:
 # 1. Environment variables: OWUI_JWT, OWUI_URL
-# 2. JSON file at: {auth_file_path}
-# 3. Helper function: get_owui_auth()
+# 2. Helper functions: get_owui_auth(), upload_file_to_owui(), download_file_from_owui()
 
-_owui_jwt = """{jwt}"""
-_owui_url = """{webui_url}"""
-
-_os.environ["OWUI_JWT"] = _owui_jwt
-_os.environ["OWUI_URL"] = _owui_url
-
-# Write credentials to file for other processes/scripts
-with open("{auth_file_path}", "w") as _f:
-    _json.dump({{"jwt": _owui_jwt, "url": _owui_url}}, _f)
+_os.environ["OWUI_JWT"] = """{jwt}"""
+_os.environ["OWUI_URL"] = """{webui_url}"""
 
 def get_owui_auth():
     """
@@ -62,7 +51,8 @@ def get_owui_auth():
         headers = {{"Authorization": f"Bearer {{auth['jwt']}}"}}
         response = requests.post(f"{{auth['url']}}/api/v1/files/", headers=headers, files=files)
     """
-    return {{"jwt": _owui_jwt, "url": _owui_url}}
+    import os
+    return {{"jwt": os.environ.get("OWUI_JWT", ""), "url": os.environ.get("OWUI_URL", "")}}
 
 def upload_file_to_owui(file_path, filename=None):
     """
@@ -119,8 +109,77 @@ def upload_file_to_owui(file_path, filename=None):
 
     return None
 
+def download_file_from_owui(file_id, destination_path=None):
+    """
+    Download a file from Open WebUI by its ID.
+
+    Args:
+        file_id: The file ID (UUID) from Open WebUI
+        destination_path: Optional path to save the file. If not provided,
+                         saves to /tmp with the original filename.
+
+    Returns:
+        str: Path to the downloaded file, or None if download failed
+
+    Usage:
+        # Download a file that was passed to the LLM
+        local_path = download_file_from_owui("abc123-def456-...")
+        if local_path:
+            df = pd.read_csv(local_path)
+    """
+    import requests
+    from pathlib import Path
+
+    auth = get_owui_auth()
+    if not auth["jwt"] or not auth["url"]:
+        print("Error: OWUI authentication not configured")
+        return None
+
+    headers = {{"Authorization": f"Bearer {{auth['jwt']}}"}}
+
+    try:
+        # Get file content
+        response = requests.get(
+            f"{{auth['url']}}/api/v1/files/{{file_id}}/content",
+            headers=headers,
+            stream=True
+        )
+
+        if response.status_code == 200:
+            # Try to get filename from Content-Disposition header
+            content_disposition = response.headers.get("Content-Disposition", "")
+            filename = None
+            if "filename=" in content_disposition:
+                import re
+                match = re.search(r'filename="?([^";\n]+)"?', content_disposition)
+                if match:
+                    filename = match.group(1)
+
+            if not filename:
+                filename = f"{{file_id}}"
+
+            if destination_path is None:
+                destination_path = Path("/tmp") / filename
+            else:
+                destination_path = Path(destination_path)
+
+            # Ensure parent directory exists
+            destination_path.parent.mkdir(parents=True, exist_ok=True)
+
+            with open(destination_path, "wb") as f:
+                for chunk in response.iter_content(chunk_size=8192):
+                    f.write(chunk)
+
+            return str(destination_path)
+        else:
+            print(f"Error downloading file: {{response.status_code}} - {{response.text}}")
+    except Exception as e:
+        print(f"Error downloading file: {{e}}")
+
+    return None
+
 # Clean up namespace
-del _owui_jwt, _owui_url, _os, _json
+del _os
 '''
 
 
@@ -186,7 +245,6 @@ class JupyterCodeExecuter:
                 auth_setup = JUPYTER_AUTH_SETUP_CODE.format(
                     jwt=self.user_token,
                     webui_url=self.webui_url,
-                    auth_file_path=JUPYTER_AUTH_FILE_PATH,
                 )
                 self.code = auth_setup + "\n" + self.code
 
@@ -338,8 +396,8 @@ async def execute_code_jupyter(
                    When provided along with webui_url, the JWT is made available
                    to the executed code via:
                    - Environment variables: OWUI_JWT, OWUI_URL
-                   - JSON file at: /tmp/.owui_auth.json
-                   - Helper functions: get_owui_auth(), upload_file_to_owui()
+                   - Helper functions: get_owui_auth(), upload_file_to_owui(),
+                     download_file_from_owui()
         webui_url: Open WebUI base URL for API calls (optional)
 
     Returns:

@@ -1980,14 +1980,20 @@ DEFAULT_CODE_INTERPRETER_PROMPT = """
    - If the results are unclear, unexpected, or require validation, refine the code and execute it again as needed. Always aim to deliver meaningful insights from the results, iterating if necessary.
    - **If a link to an image, audio, or any file is provided in markdown format in the output, ALWAYS regurgitate word for word, explicitly display it as part of the response to ensure the user can access it easily, do NOT change the link.**
    - All responses should be communicated in the chat's primary language, ensuring seamless understanding. If the chat is multilingual, default to English for clarity.
-   - **File Upload**: When running in Jupyter mode, you can upload files to Open WebUI using the built-in `upload_file_to_owui(file_path, filename=None)` function. This function uploads a file and returns a URL the user can click to download it. Example:
-     ```
-     # Save results to a file and upload it
-     df.to_csv("/tmp/results.csv")
-     url = upload_file_to_owui("/tmp/results.csv", "analysis_results.csv")
-     if url:
-         print(f"Download your results: {url}")
-     ```
+   - **File Operations** (Jupyter mode only):
+     - `upload_file_to_owui(file_path, filename=None)` - Upload a file and get a download URL:
+       ```
+       df.to_csv("/tmp/results.csv")
+       url = upload_file_to_owui("/tmp/results.csv", "analysis_results.csv")
+       if url:
+           print(f"Download your results: {url}")
+       ```
+     - `download_file_from_owui(file_id, destination_path=None)` - Download a file by ID:
+       ```
+       local_path = download_file_from_owui("abc123-def456-...")
+       if local_path:
+           df = pd.read_csv(local_path)
+       ```
 
 Ensure that the tools are effectively utilized to achieve the highest-quality analysis for the user."""
 
