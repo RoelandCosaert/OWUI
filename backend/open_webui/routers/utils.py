@@ -46,6 +46,11 @@ async def execute_code(
     request: Request, form_data: CodeForm, user=Depends(get_verified_user)
 ):
     if request.app.state.config.CODE_EXECUTION_ENGINE == "jupyter":
+        jwt_token = ""
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            jwt_token = auth_header[7:]
+
         output = await execute_code_jupyter(
             request.app.state.config.CODE_EXECUTION_JUPYTER_URL,
             form_data.code,
@@ -60,6 +65,7 @@ async def execute_code(
                 else None
             ),
             request.app.state.config.CODE_EXECUTION_JUPYTER_TIMEOUT,
+            jwt_token,
         )
 
         return output

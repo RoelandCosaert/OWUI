@@ -199,10 +199,17 @@ class JupyterCodeExecuter:
 
 
 async def execute_code_jupyter(
-    base_url: str, code: str, token: str = "", password: str = "", timeout: int = 60
-) -> dict:
-    async with JupyterCodeExecuter(
-        base_url, code, token, password, timeout
-    ) as executor:
-        result = await executor.run()
-        return result.model_dump()
+   base_url: str, code: str, token: str = "", password: str = "", timeout: int = 60, jwt_token: str = ""
+    ) -> dict:
+        
+        internal_webui_url = "http://10.37.2.13:8080"
+        # internal_webui_url = os.environ.get("CODE_INTERPRETER_WEBUI_URL", "http://host.docker.internal:8080")
+
+        if jwt_token:
+            code = f'USER_JWT = """{jwt_token}"""\nWEBUI_URL = """{internal_webui_url}"""\n\n' + code
+        
+        async with JupyterCodeExecuter(
+            base_url, code, token, password, timeout
+        ) as executor:
+            result = await executor.run()
+            return result.model_dump()

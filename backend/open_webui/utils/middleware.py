@@ -3502,7 +3502,9 @@ async def process_chat_response(
                                 elif (
                                     request.app.state.config.CODE_INTERPRETER_ENGINE
                                     == "jupyter"
-                                ):
+                                ):  
+                                    jwt_token = request.cookies.get("token", "")
+
                                     output = await execute_code_jupyter(
                                         request.app.state.config.CODE_INTERPRETER_JUPYTER_URL,
                                         code,
@@ -3519,6 +3521,7 @@ async def process_chat_response(
                                             else None
                                         ),
                                         request.app.state.config.CODE_INTERPRETER_JUPYTER_TIMEOUT,
+                                        jwt_token,
                                     )
                                 else:
                                     output = {
